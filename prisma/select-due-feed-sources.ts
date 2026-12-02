@@ -1,4 +1,3 @@
-
 import { loadEnvConfig } from "@next/env";
 import { appendFileSync } from "node:fs";
 import { prisma } from "../src/lib/prisma";
@@ -35,6 +34,18 @@ async function main(): Promise<void> {
 
   const selectedId =
     process.env.INPUT_FEED_SOURCE_ID?.trim();
+
+  const siteId = process.env.INPUT_SITE_ID?.trim();
+
+  if (
+    siteId &&
+    siteId !== "meilleur-ski" &&
+    siteId !== "meilleur-robot"
+  ) {
+    throw new Error(`Site invalide : ${siteId}`);
+  }
+
+  console.log(`Site sélectionné : ${siteId ?? "non spécifié"}`);
 
   let feeds: SelectedFeed[];
 
@@ -79,6 +90,13 @@ async function main(): Promise<void> {
 
     if (!feed) {
       throw new Error(`Flux ${id} introuvable.`);
+    }
+
+    if (siteId && feed.siteId !== siteId) {
+      throw new Error(
+        `Le flux ${id} appartient au site "${feed.siteId}" ` +
+        `et non au site "${siteId}". Import annulé.`
+      );
     }
 
     const merchant =
@@ -130,6 +148,7 @@ async function main(): Promise<void> {
     const dueFeeds =
       await prisma.feedSource.findMany({
         where: {
+          ...(siteId ? { siteId } : {}),
           active: true,
           autoImport: true,
           frequency: { not: "MANUAL_ONLY" },

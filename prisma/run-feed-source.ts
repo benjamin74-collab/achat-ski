@@ -153,6 +153,37 @@ async function main() {
     parseArgs(
       process.argv.slice(2)
     );
+  const expectedSiteId =
+  process.env.EXPECTED_SITE_ID?.trim();
+
+if (expectedSiteId) {
+  const feed = await prisma.feedSource.findUnique({
+    where: {
+      id: options.feedSourceId,
+    },
+    select: {
+      id: true,
+      name: true,
+      siteId: true,
+    },
+  });
+
+  if (!feed) {
+    throw new Error(
+      `Flux ${options.feedSourceId} introuvable.`
+    );
+  }
+
+  if (feed.siteId !== expectedSiteId) {
+    throw new Error(
+      `Import annulé : le flux ${feed.id} appartient ` +
+      `au site "${feed.siteId}" au lieu de "${expectedSiteId}".`
+    );
+  }
+
+  console.log(`Site           : ${feed.siteId}`);
+  console.log(`Flux           : ${feed.name}`);
+}
 
   console.log("");
   console.log("============================================================");

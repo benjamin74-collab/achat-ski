@@ -1,3 +1,4 @@
+
 name: Catalog Sync
 
 on:
@@ -6,10 +7,21 @@ on:
 
   workflow_dispatch:
     inputs:
+      siteId:
+        description: "Site à importer"
+        required: true
+        default: "meilleur-ski"
+        type: choice
+        options:
+          - meilleur-ski
+          - meilleur-robot
+          - all
+
       feedSourceId:
         description: "ID du flux à importer. Laisser vide pour les flux dus."
         required: false
         type: string
+
       mode:
         description: "DELTA par défaut - FULL réservé aux marchands autorisés"
         required: true
@@ -18,8 +30,9 @@ on:
         options:
           - delta
           - full
+
       maxFeeds:
-        description: "Nombre maximum de flux dus à traiter"
+        description: "Nombre maximum de flux dus par site"
         required: true
         default: "20"
         type: string
@@ -29,65 +42,201 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Select sites
+    runs-on: ubuntu-latest
+
+    outputs:
+      sites: ${{ steps.sites.outputs.sites }}
+
+    steps:
+      - name: Validate site selection
+        id: sites
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SITE_ID: ${{ inputs.siteId }}
+          INPUT_FEED_SOURCE_ID: ${{ inputs.feedSourceId }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" == "schedule" ]]; then
+            SITE="all"
+          else
+            SITE="$INPUT_SITE_ID"
+          fi
+
+          if [[ "$SITE" == "all" && -n "$INPUT_FEED_SOURCE_ID" ]]; then
+            echo "Un ID de flux nécessite la sélection d'un seul site."
+            exit 1
+          fi
+
+          case "$SITE" in
+            meilleur-ski)
+              echo 'sites=["meilleur-ski"]' >> "$GITHUB_OUTPUT"
+              ;;
+            meilleur-robot)
+              echo 'sites=["meilleur-robot"]' >> "$GITHUB_OUTPUT"
+              ;;
+            all)
+              echo 'sites=["meilleur-ski","meilleur-robot"]' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Site invalide."
+              exit 1
+              ;;
+          esac
+
   select-feeds:
     name: Select due feeds
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 10
+
     outputs:
-      feeds: ${{ steps.select.outputs.feeds }}
-      count: ${{ steps.select.outputs.count }}
-    env:
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      DIRECT_URL: ${{ secrets.DIRECT_URL }}
+      ski_feeds: ${{ steps.select.outputs.ski_feeds }}
+      robot_feeds: ${{ steps.select.outputs.robot_feeds }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: "npm"
+
       - name: Install dependencies
         run: npm ci --include=dev
+
       - name: Generate Prisma client
         run: npx prisma generate
-      - name: Select feeds
+
+      - name: Select feeds for each site
         id: select
+        shell: bash
         env:
           NODE_ENV: production
           EVENT_NAME: ${{ github.event_name }}
           INPUT_FEED_SOURCE_ID: ${{ inputs.feedSourceId }}
           INPUT_MODE: ${{ inputs.mode }}
           INPUT_MAX_FEEDS: ${{ inputs.maxFeeds }}
-        run: npx tsx prisma/select-due-feed-sources.ts
+          SELECTED_SITES: ${{ needs.prepare.outputs.sites }}
+          SKI_DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SKI_DIRECT_URL: ${{ secrets.DIRECT_URL }}
+          ROBOT_DATABASE_URL: ${{ secrets.DATABASE_URL_ROBOT }}
+          ROBOT_DIRECT_URL: ${{ secrets.DIRECT_URL_ROBOT }}
+        run: |
+          set -euo pipefail
 
-  import-feed:
-    name: "Import feed ${{ matrix.feed.id }}"
+          SKI_FEEDS='[]'
+          ROBOT_FEEDS='[]'
+
+          for SITE in $(echo "$SELECTED_SITES" | jq -r '.[]'); do
+            export INPUT_SITE_ID="$SITE"
+
+            if [[ "$SITE" == "meilleur-ski" ]]; then
+              export DATABASE_URL="$SKI_DATABASE_URL"
+              export DIRECT_URL="$SKI_DIRECT_URL"
+            else
+              export DATABASE_URL="$ROBOT_DATABASE_URL"
+              export DIRECT_URL="$ROBOT_DIRECT_URL"
+            fi
+
+            if [[ -z "$DATABASE_URL" || -z "$DIRECT_URL" ]]; then
+              echo "Secrets Neon manquants pour $SITE"
+              exit 1
+            fi
+
+            TEMP_OUTPUT=$(mktemp)
+
+            GITHUB_OUTPUT="$TEMP_OUTPUT" \
+              npx tsx prisma/select-due-feed-sources.ts
+
+            FEEDS=$(sed -n 's/^feeds=//p' "$TEMP_OUTPUT")
+
+            rm -f "$TEMP_OUTPUT"
+
+            if [[ "$SITE" == "meilleur-ski" ]]; then
+              SKI_FEEDS="$FEEDS"
+            else
+              ROBOT_FEEDS="$FEEDS"
+            fi
+          done
+
+          echo "ski_feeds=$SKI_FEEDS" >> "$GITHUB_OUTPUT"
+          echo "robot_feeds=$ROBOT_FEEDS" >> "$GITHUB_OUTPUT"
+
+  import-ski:
+    name: "Meilleur-Ski - Feed ${{ matrix.feed.id }}"
     needs: select-feeds
-    if: needs.select-feeds.outputs.count != '0'
+    if: needs.select-feeds.outputs.ski_feeds != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        feed: ${{ fromJSON(needs.select-feeds.outputs.feeds) }}
+        feed: ${{ fromJSON(needs.select-feeds.outputs.ski_feeds) }}
+
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       DIRECT_URL: ${{ secrets.DIRECT_URL }}
       NODE_ENV: production
+      EXPECTED_SITE_ID: meilleur-ski
+
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: "npm"
-      - name: Install dependencies
-        run: npm ci --include=dev
-      - name: Generate Prisma client
-        run: npx prisma generate
+
+      - run: npm ci --include=dev
+
+      - run: npx prisma generate
+
+      - name: Import selected feed
+        env:
+          FEED_SOURCE_ID: ${{ matrix.feed.id }}
+          FEED_SYNC_MODE: ${{ matrix.feed.mode }}
+          FEED_TRIGGER: ${{ matrix.feed.trigger }}
+        run: npm run catalog:sync:feed
+
+  import-robot:
+    name: "Meilleur-Robot - Feed ${{ matrix.feed.id }}"
+    needs: select-feeds
+    if: needs.select-feeds.outputs.robot_feeds != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        feed: ${{ fromJSON(needs.select-feeds.outputs.robot_feeds) }}
+
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL_ROBOT }}
+      DIRECT_URL: ${{ secrets.DIRECT_URL_ROBOT }}
+      NODE_ENV: production
+      EXPECTED_SITE_ID: meilleur-robot
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - run: npm ci --include=dev
+
+      - run: npx prisma generate
+
       - name: Import selected feed
         env:
           FEED_SOURCE_ID: ${{ matrix.feed.id }}
