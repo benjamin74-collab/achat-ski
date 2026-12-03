@@ -1,3 +1,4 @@
+import { isRobotSite, strictRobotGtin } from "./import-policy";
 import {
   Prisma,
   ProductIdentifierType,
@@ -82,6 +83,29 @@ export async function importAggregatedFeedItem(
     categories,
   } = aggregated;
 
+  if (isRobotSite(siteId)) {
+    const gtin = strictRobotGtin(item.gtin);
+    if (!gtin) { stats.skippedMissingEan++; stats.skippedRows += aggregated.sourceItemCount; return null; }
+    const matched = await findExistingProductByGtin(prisma, aggregated, siteId);
+    if (matched.reason === "AMBIGUOUS" || matched.reason === "MISSING" || (matched.reason === "UNKNOWN" && !merchant.allowProductCreation)) {
+      if (matched.reason === "AMBIGUOUS") stats.skippedAmbiguousEan++;
+      else if (matched.reason === "MISSING") stats.skippedMissingEan++;
+      else stats.skippedUnknownEan++;
+      stats.skippedRows += aggregated.sourceItemCount;
+      return null;
+    }
+    let product;
+    if (matched.reason === "FOUND") {
+      product = await prisma.product.findUniqueOrThrow({ where: { id: matched.productId } });
+    } else {
+      const brand = await upsertBrand(prisma, item, brandCache);
+      product = await createProduct(prisma, aggregated, brand?.id, brand?.name, stats, siteId);
+      await syncProductCategories(prisma, product.id, primaryCategory.id, categories.map(c => c.id), []);
+    }
+    await syncProductIdentifiers(prisma, product.id, siteId, merchant.slug, item.brand, aggregated);
+    const offer = await upsertOffer(prisma, aggregated, merchant.id, product.id, affiliateProgramId, feedSourceId, feedKey, seenAt, stats);
+    return { product, offer, match: { productId: product.id, confidence: 100, reason: "GTIN" as const }, primaryCategory, categories };
+  }
   if (!merchant.allowProductCreation) {
     const matched = await findExistingProductByGtin(prisma, aggregated, siteId);
     if (matched.reason !== "FOUND") {
@@ -203,6 +227,9 @@ async function findExistingProductByGtin(
     ...products.map(p => p.id), ...identifiers.map(p => p.productId), ...skus.map(p => p.productId),
   ]));
   if (!candidateIds.length) return { reason: "UNKNOWN" };
+  // Robot uses a dedicated database; include unpublished and interrupted creations.
+  if (isRobotSite(siteId)) return candidateIds.length === 1
+    ? { reason: "FOUND", productId: candidateIds[0] } : { reason: "AMBIGUOUS" };
   const visible = await prisma.siteProduct.findMany({
     where: { siteId, productId: { in: candidateIds }, active: true, published: true, archivedAt: null },
     select: { productId: true },
@@ -521,7 +548,8 @@ async function createProduct(
   aggregated: AggregatedFeedItem,
   brandId: number | undefined,
   brandName: string | undefined,
-  stats: ImportStats
+  stats: ImportStats,
+  siteId = "meilleur-ski"
 ) {
   const {
     item,
@@ -535,7 +563,7 @@ async function createProduct(
     normalizeProductName(name);
 
   const baseSlug = buildProductSlug(item) || "produit";
-  let slug = baseSlug;
+  let slug = isRobotSite(siteId) ? `${slugify(item.title).slice(0, 155) || "produit"}-${strictRobotGtin(item.gtin)}` : baseSlug;
 
   const gtin =
     normalizeGtin(item.gtin);
@@ -544,6 +572,8 @@ async function createProduct(
     where: { slug },
     select: { id: true },
   });
+
+  if (isRobotSite(siteId) && existingProduct) throw new Error(`Collision de slug robot : ${slug}`);
 
   // Une collision de slug ne signifie pas que pack et planche sont identiques.
   if (existingProduct && !(await isCompatibleExistingProduct(prisma, existingProduct.id, aggregated))) {
@@ -635,8 +665,9 @@ async function createProduct(
    * une fausse date de mise à jour. Le prochain import pourra
    * l'enrichir via updateMatchedProduct().
    */
-const product =
-  await prisma.product.upsert({
+const product = isRobotSite(siteId)
+  ? await prisma.product.create({ data: { ...productData, slug } })
+  : await prisma.product.upsert({
     where: {
       slug,
     },
@@ -1074,9 +1105,7 @@ async function syncProductIdentifiers(
           merchantSlug: identifier.merchantSlug,
         },
       },
-      update: {
-        productId,
-      },
+      update: isRobotSite(siteId) ? {} : { productId },
       create: {
         productId,
         siteId,
@@ -1152,6 +1181,8 @@ function buildProductIdentifierInputs(
       gtin
     );
   }
+
+  if (isRobotSite(siteId)) return Array.from(identifiers.values());
 
   if (brandKey) {
     for (const styleCode of [

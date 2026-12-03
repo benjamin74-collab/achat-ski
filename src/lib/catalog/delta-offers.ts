@@ -1,3 +1,4 @@
+import { suspendMissingOffers } from "./import-policy";
 import { PrismaClient, ProductIdentifierType } from "@prisma/client";
 import type { AggregatedFeedItem, ImportStats } from "./feed-types";
 import { normalizeGtin, toPriceCents } from "./normalize";
@@ -249,7 +250,7 @@ export async function syncDeltaOffers({
   const safeToReconcile = cleanFeed && !excessiveMissing;
 
   // Une disparition massive peut signaler un flux tronqué : aucune écriture avant validation.
-  if (excessiveMissing && cleanFeed && feedSourceId !== 2) {
+  if (excessiveMissing && cleanFeed && !suspendMissingOffers(siteId, feedSourceId)) {
     throw new Error(
       `DELTA bloqué avant écritures : ${missing.length}/${activeCount} offres absentes (>20%).`
     );
@@ -306,7 +307,7 @@ export async function syncDeltaOffers({
   }
 
   // Le flux Tonton (id=2) conserve sa protection de réconciliation historique.
-  if (safeToReconcile && feedSourceId !== 2 && missing.length > 0) {
+  if (safeToReconcile && !suspendMissingOffers(siteId, feedSourceId) && missing.length > 0) {
     for (const batch of chunks(missing.map(offer => offer.id))) {
       const result = await prisma.offer.updateMany({
         where: { id: { in: batch }, active: true },

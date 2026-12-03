@@ -1,3 +1,4 @@
+import { isRobotSite, strictRobotGtin } from "./import-policy";
 import type {
   AggregatedFeedItem,
   CategoryResolution,
@@ -20,7 +21,8 @@ export type CategorizedFeedItem = {
 };
 
 export function aggregateFeedItems(
-  acceptedItems: CategorizedFeedItem[]
+  acceptedItems: CategorizedFeedItem[],
+  siteId = "meilleur-ski"
 ): AggregatedFeedItem[] {
   const groups = new Map<
     string,
@@ -28,9 +30,9 @@ export function aggregateFeedItems(
   >();
 
   for (const entry of acceptedItems) {
-    const groupKey = buildProductGroupKey(
-      entry.item
-    );
+    const groupKey = isRobotSite(siteId)
+      ? `${entry.item.merchantSlug}:gtin:${strictRobotGtin(entry.item.gtin)}`
+      : buildProductGroupKey(entry.item);
 
     const group = groups.get(groupKey) ?? [];
 
@@ -63,14 +65,10 @@ export function aggregateFeedItems(
         ...representative,
 
         title:
-          cleanProductDisplayName(
-            representative
-          ),
+          isRobotSite(siteId) ? representative.title : cleanProductDisplayName(representative),
 
         cleanName:
-          cleanProductDisplayName(
-            representative
-          ),
+          isRobotSite(siteId) ? representative.title : cleanProductDisplayName(representative),
 
         // L'offre représente la variante sélectionnée (prix, lien et image).
         externalId: bestOfferVariant.externalId ?? representative.externalId,

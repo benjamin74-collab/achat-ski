@@ -1,3 +1,4 @@
+import { isRobotSite, strictRobotGtin, suspendMissingOffers } from "./import-policy";
 import {
   PrismaClient,
 } from "@prisma/client";
@@ -240,7 +241,7 @@ export async function syncFeedContent({
 	assertFeedModeAllowed(runtime, mode);
 
   const contentHash =
-    hashFeedContent(content);
+    hashFeedContent(isRobotSite(runtime.siteId) ? "robot-policy-v1\n" + content : content);
 
   /*
    * Mode DELTA niveau 1 :
@@ -495,6 +496,11 @@ export async function syncFeedContent({
       const item of
       normalizedItems
     ) {
+      if (isRobotSite(runtime.siteId)) {
+        const gtin = strictRobotGtin(item.gtin);
+        if (!gtin) { stats.skippedMissingEan++; stats.skippedRows++; continue; }
+        item.gtin = gtin;
+      }
       const validation =
         validateFeedItem(
           item
@@ -559,10 +565,10 @@ if (!validation.valid) {
 
 	let grouped =
 	  aggregateFeedItems(
-		accepted
+		accepted, runtime.siteId
 	  );
 
-	grouped =
+	if (!isRobotSite(runtime.siteId)) grouped =
 	  applyCategoryGuardToAggregatedItems(
 		grouped,
 		categorySource
@@ -579,7 +585,7 @@ if (!validation.valid) {
       );
     }
 
-    if (mode === "DELTA") {
+    if (mode === "DELTA" && !isRobotSite(runtime.siteId)) {
       const delta = await syncDeltaOffers({
         prisma, grouped, siteId: runtime.siteId,
         merchantId: runtime.merchant.id,
@@ -957,12 +963,12 @@ for (
     for (
       let index = 0;
       index < groupedParallelItems.length;
-      index += IMPORT_CONCURRENCY
+      index += (isRobotSite(runtime.siteId) ? 1 : IMPORT_CONCURRENCY)
     ) {
       const batch =
         groupedParallelItems.slice(
           index,
-          index + IMPORT_CONCURRENCY
+          index + (isRobotSite(runtime.siteId) ? 1 : IMPORT_CONCURRENCY)
         );
 
       const productIds =
@@ -993,7 +999,8 @@ for (
       );
     }
 
-    await reconcileMissingOffers({
+    const robotIncomplete = isRobotSite(runtime.siteId) && (stats.errors > 0 || stats.skippedMissingEan > 0 || stats.skippedAmbiguousEan > 0 || stats.skippedUnknownEan > 0 || normalizedItems.length !== rows.length || stats.skippedRows > 0);
+    if (!robotIncomplete) await reconcileMissingOffers({
       prisma,
       runtime,
       feedKey,
@@ -1001,7 +1008,7 @@ for (
       stats,
     });
 const status =
-      stats.errors > 0
+      (stats.errors > 0 || robotIncomplete)
         ? "PARTIAL"
         : "SUCCESS";
 
@@ -1190,7 +1197,7 @@ async function reconcileMissingOffers({
   // Protection temporaire :
   // Tonton Outdoor a changé sa structure de catégories.
   // On conserve ses anciennes offres pendant la transition.
-  if (runtime.feedSourceId === 2) {
+  if (suspendMissingOffers(runtime.siteId, runtime.feedSourceId)) {
     console.log(
       "[FEED RECONCILIATION] Tonton Outdoor : " +
       "désactivation des offres absentes suspendue."
@@ -1401,14 +1408,12 @@ async function syncSiteProductsBulk(
 		},
 
 		data: {
-		  published: true,
-		  active: true,
+		  ...(isRobotSite(siteId) ? {} : { published: true, active: true }),
 
 		  lastSeenAt:
 			seenAt,
 
-		  archivedAt:
-			null,
+		  ...(isRobotSite(siteId) ? {} : { archivedAt: null }),
 		},
 	  }),
 
