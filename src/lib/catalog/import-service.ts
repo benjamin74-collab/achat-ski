@@ -13,6 +13,7 @@ import type {
 } from "./feed-types";
 
 import { matchFeedItem, isCompatibleExistingProduct } from "./matching";
+import { buildRobotProductNaming } from "./robot-product-naming";
 
 import {
   buildProductSlug,
@@ -556,14 +557,30 @@ async function createProduct(
     primaryCategory,
   } = aggregated;
 
-  const name =
-    item.cleanName || item.title;
+const robotNaming = isRobotSite(siteId)
+  ? buildRobotProductNaming({
+      title: item.title,
+      brand:
+        brandName ||
+        formatBrandDisplayName(item.brand),
+      categoryName: primaryCategory.name,
+    })
+  : undefined;
 
-  const normalizedName =
-    normalizeProductName(name);
+const name =
+  robotNaming?.name ??
+  (item.cleanName || item.title);
+
+const model =
+  robotNaming?.model ?? name;
+
+const normalizedName =
+  normalizeProductName(name);
 
   const baseSlug = buildProductSlug(item) || "produit";
-  let slug = isRobotSite(siteId) ? `${slugify(item.title).slice(0, 155) || "produit"}-${strictRobotGtin(item.gtin)}` : baseSlug;
+  let slug = isRobotSite(siteId)
+  ? `${slugify(name).slice(0, 155) || "produit"}-${strictRobotGtin(item.gtin)}`
+  : baseSlug;
 
   const gtin =
     normalizeGtin(item.gtin);
@@ -621,7 +638,7 @@ async function createProduct(
 
   const productData = {
     name,
-    model: name,
+    model,
 
     brand:
       brandName ||
