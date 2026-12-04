@@ -597,6 +597,7 @@ model Category {
 
   aliases        String[]
   showOnHomepage Boolean  @default(false)
+  skiProductsIndexable Boolean @default(false)
 
   primaryProducts  Product[]                 @relation("ProductPrimaryCategory")
   products         ProductCategory[]

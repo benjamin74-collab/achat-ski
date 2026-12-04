@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { getSiteConfig } from "@/config/site";
+import { getCurrentSiteId } from "@/lib/currentSite";
 
 export const runtime = "nodejs";
 
@@ -23,7 +24,8 @@ function escXml(s: string) {
 }
 
 export async function GET(req: Request) {
-  const siteConfig = getSiteConfig();
+  const siteId = await getCurrentSiteId();
+  const siteConfig = getSiteConfig(siteId);
 
   const origin = new URL(req.url).origin;
 
@@ -42,11 +44,6 @@ export async function GET(req: Request) {
    * le sitemap continuera à fonctionner avec les critères
    * globaux Product + Offer.
    */
-  const siteId =
-    (siteConfig as { siteId?: string; id?: string }).siteId ||
-    (siteConfig as { siteId?: string; id?: string }).id ||
-    process.env.SITE_ID ||
-    process.env.NEXT_PUBLIC_SITE_ID;
 
   const [pages, categories, brands, products] = await Promise.all([
     /**
@@ -115,6 +112,15 @@ export async function GET(req: Request) {
       where: {
         published: true,
         active: true,
+		...(siteId === "meilleur-ski"
+  ? {
+      category: {
+        is: {
+          skiProductsIndexable: true,
+        },
+      },
+    }
+  : {}),
 
         ...(siteId
           ? {

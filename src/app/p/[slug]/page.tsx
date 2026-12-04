@@ -8,7 +8,10 @@ import { money } from "@/lib/format";
 import type { Metadata } from "next";
 import type { Prisma } from "@prisma/client";
 import { slugify } from "@/lib/slug";
-import { getCurrentSiteUrl } from "@/lib/currentSite";
+import {
+  getCurrentSiteUrl,
+  getCurrentSiteId,
+} from "@/lib/currentSite";
 import { sanitizeHtml } from "@/lib/sanitize";
 
 export const runtime = "nodejs";
@@ -25,6 +28,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { slug } = await params;
   const site = await getCurrentSiteUrl();
+  const siteId = await getCurrentSiteId();
 
   const p = await prisma.product.findUnique({
     where: { slug },
@@ -44,6 +48,7 @@ export async function generateMetadata({
       category: {
         select: {
           name: true,
+		  skiProductsIndexable: true,
         },
       },
       Brand: {
@@ -86,6 +91,14 @@ const desc =
 return {
   title: metaTitle,
     description: desc,
+	...(siteId === "meilleur-ski"
+  ? {
+      robots: {
+        index: p.category?.skiProductsIndexable === true,
+        follow: true,
+      },
+    }
+  : {}),
     alternates: {
       canonical: url,
     },

@@ -5,7 +5,11 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { deleteCategory, toggleCategoryHomepage } from "@/app/actions/categories";
+import {
+  deleteCategory,
+  toggleCategoryHomepage,
+  toggleCategorySkiProductsIndexable,
+} from "@/app/actions/categories";
 
 export default async function AdminCategoriesPage() {
   const session = await getServerSession(authOptions);
@@ -25,6 +29,7 @@ export default async function AdminCategoriesPage() {
       parent: { select: { name: true } },
       showOnHomepage: true,
       showInFooter: true,
+	  skiProductsIndexable: true,
     },
   });
 
@@ -55,6 +60,7 @@ export default async function AdminCategoriesPage() {
               <th className="border border-ring px-3 py-2 text-center">Publié</th>
               <th className="border border-ring px-3 py-2 text-center">Homepage</th>
               <th className="border border-ring px-3 py-2 text-center">Footer</th>
+			  <th className="border border-ring px-3 py-2 text-center">Indexation</th>
               <th className="border border-ring px-3 py-2 text-right">Ordre</th>
               <th className="border border-ring px-3 py-2 text-right">Actions</th>
             </tr>
@@ -113,6 +119,32 @@ export default async function AdminCategoriesPage() {
                     </button>
                   </form>
                 </td>
+				
+				<td className="border border-ring px-3 py-2 text-center">
+				  <form
+					action={async () => {
+					  "use server";
+					  await toggleCategorySkiProductsIndexable(
+						c.slug,
+						!c.skiProductsIndexable
+					  );
+					}}
+				  >
+					<button
+					  type="submit"
+					  role="checkbox"
+					  aria-checked={c.skiProductsIndexable}
+					  className="rounded-full px-2 py-1 text-sm hover:bg-muted"
+					  title={
+						c.skiProductsIndexable
+						  ? "Désactiver l’indexation des produits Meilleur-Ski"
+						  : "Autoriser l’indexation des produits Meilleur-Ski"
+					  }
+					>
+					  {c.skiProductsIndexable ? "✅" : "❌"}
+					</button>
+				  </form>
+				</td>
 
                 <td className="border border-ring px-3 py-2 text-right">{c.order}</td>
 

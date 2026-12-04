@@ -4,6 +4,8 @@
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
 
 const featuredIdsSchema = z
   .union([z.array(z.coerce.number()), z.coerce.number(), z.string(), z.undefined()])
@@ -95,4 +97,24 @@ export async function deleteCategory(slug: string) {
 export async function toggleCategoryHomepage(slug: string, value: boolean) {
   await prisma.category.update({ where: { slug }, data: { showOnHomepage: value } });
   revalidatePath("/"); revalidatePath("/admin/categories");
+}
+
+export async function toggleCategorySkiProductsIndexable(
+  slug: string,
+  value: boolean
+) {
+  const session = await getServerSession(authOptions);
+
+  if (session?.user?.role !== "ADMIN") {
+    throw new Error("Accès non autorisé");
+  }
+
+  await prisma.category.update({
+    where: { slug },
+    data: { skiProductsIndexable: value },
+  });
+
+  revalidatePath("/admin/categories");
+  revalidatePath("/p/[slug]", "page");
+  revalidatePath("/sitemap.xml");
 }
