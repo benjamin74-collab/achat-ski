@@ -1,4 +1,5 @@
 import { isRobotSite, strictRobotGtin, suspendMissingOffers } from "./import-policy";
+import { decompressFeed } from "./feed-decompression";
 import {
   PrismaClient,
 } from "@prisma/client";
@@ -150,7 +151,7 @@ export async function syncFeedSourceById({
             "Meilleur-Ski Universal Feed Importer/1.0",
 
           accept:
-            "text/csv,text/tab-separated-values,application/json,application/xml,text/xml,*/*",
+			"text/csv,text/tab-separated-values,application/zip,application/gzip,application/octet-stream,application/json,application/xml,text/xml,*/*",
         },
       }
     );
@@ -161,24 +162,50 @@ export async function syncFeedSourceById({
       );
     }
 
-    const buffer =
-      await response.arrayBuffer();
+const buffer =
+  await response.arrayBuffer();
 
-    const content =
-      decodeFeedContent(
-        buffer,
-        runtime.encoding
-      );
+const decompressed =
+  await decompressFeed(
+    buffer,
+    runtime.format
+  );
 
-    const filename =
-      extractFilename(
-        response.headers.get(
-          "content-disposition"
+const content =
+  decodeFeedContent(
+    decompressed.buffer,
+    runtime.encoding
+  );
+
+const downloadedFilename =
+  extractFilename(
+    response.headers.get(
+      "content-disposition"
+    )
+  );
+
+const filename =
+  decompressed.filename ??
+  (
+    decompressed.compression === "GZIP"
+      ? downloadedFilename?.replace(
+          /\.(gz|gzip)$/i,
+          ""
         )
-      ) ??
-      `${runtime.slug}.${extensionForFormat(
-        runtime.format
-      )}`;
+      : downloadedFilename
+  ) ??
+  `${runtime.slug}.${extensionForFormat(
+    runtime.format
+  )}`;
+
+console.info(
+  `[FEED] site=${runtime.siteId} ` +
+  `feed=${runtime.slug} ` +
+  `compression=${decompressed.compression} ` +
+  `downloadedBytes=${buffer.byteLength} ` +
+  `decodedBytes=${decompressed.buffer.byteLength} ` +
+  `filename=${filename}`
+);
 
     return await syncFeedContent({
       prisma,
@@ -1521,10 +1548,8 @@ function hashFeedContent(
 }
 
 function decodeFeedContent(
-  buffer:
-    ArrayBuffer,
-  encoding:
-    string
+  buffer: ArrayBuffer | Uint8Array,
+  encoding: string
 ): string {
   try {
     return new TextDecoder(
